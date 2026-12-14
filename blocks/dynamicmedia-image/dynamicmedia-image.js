@@ -1,163 +1,271 @@
 import { getDynamicMediaServerURL } from '../../scripts/utils.js';
 
-
 /**
- * @param {HTMLElement} $block
+ * Dynamic Media Image Block
+ *
+ * Supports:
+ * - Dynamic Media (Scene7)
+ * - Dynamic Media with OpenAPI
+ * - Rotation, Flip, Crop
+ * - Smart Crop breakpoints
+ *
+ * @param {HTMLElement} block
  */
-export default async function decorate(block) {
-  console.log(block);
-  // this shouldHide logic is temporary till the time DM rendering on published live site is resolved.
-  const hostname = window.location.hostname;
-  const shouldHide = hostname.includes("aem.live") || hostname.includes("aem.page");
 
-  let deliveryType = Array.from(block.children)[0]?.textContent?.trim();
-  let inputs = block.querySelectorAll('.dynamicmedia-image > div');
-      
-  let inputsArray = Array.from(inputs);
-  if(inputsArray.length < 2) {
-    console.log("Missing inputs, expecting 2, ensure both the image and DM URL are set in the dialog");
+export default async function decorate(block) {
+  const inputs = Array.from(block.children);
+
+  if (inputs.length < 2) {
+    console.error(
+      'Dynamic Media Image: Missing required fields.'
+    );
     return;
   }
-  let imageEl = inputs[1]?.getElementsByTagName("img")[0];
-  let rotate = inputs[2]?.textContent?.trim();
-  let flip = inputs[3]?.textContent?.trim();
-  let crop = inputs[4]?.textContent?.trim();
-  let altText = inputs[5]?.textContent?.trim();
 
-  if(deliveryType != "na"){  
-      if(deliveryType === 'dm'){
-          // Get DM Url input
-          let dmUrlEl = await getDynamicMediaServerURL();
-        
-          // Ensure S7 is loaded
-          if (typeof s7responsiveImage !== 'function') {
-            console.error("s7responsiveImage function is not defined, ensure script include is added to head tag");
-            return;
-          }
-        
-          // Get image
-         
-          if(!imageEl) {
-            console.error("Image element not found, ensure it is defined in the dialog");
-            return;
-          }
-        
-          let imageSrc = imageEl.getAttribute("src");
-          if(!imageSrc) {
-            console.error("Image element source not found, ensure it is defined in the dialog");
-            return;
-          }
-        
-          // Get imageName from imageSrc expected in the format /content/dam/<...>/<imageName>.<extension>
-          let imageName = imageSrc.split("/").pop().split(".")[0];
-          let dmUrl = dmUrlEl || "https://smartimaging.scene7.com/is/image/DynamicMediaNA/";
-                  
-          imageEl.setAttribute("data-src", dmUrl + (dmUrl.endsWith('/') ? "" : "/") + imageName);
-          imageEl.setAttribute("src", "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7");
-          imageEl.setAttribute("alt", altText ? altText : 'dynamic media image');
-          imageEl.setAttribute("data-mode", "smartcrop");
-          block.innerHTML = '';
-          block.appendChild(imageEl);
-          s7responsiveImage(imageEl);
-        
-          //dmUrlEl.remove();
-      }
-      if(deliveryType === 'dm-openapi'){
-        block.children[7]?.remove();
-        block.children[6]?.remove();
-        block.children[5]?.remove();
-        block.children[4]?.remove();
-        block.children[3]?.remove();
-        block.children[2]?.remove();  
-        block.children[0]?.remove(); 
+  // --------------------------------------------------
+  // Read authored values
+  // --------------------------------------------------
 
-        // Build OpenAPI delivery URL from authored values and render <img>
-        // Prefer authored link; fallback to picture/source/img produced earlier
-        const assetLink = inputs[1]?.querySelector('a[href]');
-        let baseUrl = assetLink?.href?.split('?')[0];
-        if (!baseUrl) {
-          const sourceEl = inputs[1]?.querySelector('picture source[srcset]');
-          const srcset = sourceEl?.getAttribute('srcset') || '';
-          if (srcset) {
-            const firstSrc = srcset.split(',')[0].trim();
-            baseUrl = firstSrc.split('?')[0];
-          }
-        }
-        if (!baseUrl) {
-          const imgEl2 = inputs[1]?.querySelector('picture img[src], img[src]');
-          const imgSrc = imgEl2?.getAttribute('src') || '';
-          if (imgSrc) {
-            baseUrl = imgSrc.split('?')[0];
-          }
-        }
-        const rotationVal = inputs[2]?.textContent?.trim();
-        const flipVal = inputs[3]?.textContent?.trim();
-        const cropVal = inputs[4]?.textContent?.trim();
-        const altFromAuthor = inputs[5]?.textContent?.trim();
-        const enableSmartCrop = inputs[6]?.textContent?.trim();
-        const breakpointsRaw = inputs[7]?.textContent?.trim();
+  const deliveryType =
+    inputs[0]?.textContent?.trim();
 
-        if (!baseUrl) {
-          console.error("OpenAPI delivery URL not found. Ensure the DM delivery repository asset is selected.");
-          return;
-        }
+  const imageRow = inputs[1];
 
-        // Shared modifiers (no fixed width, so each smart crop breakpoint keeps its own size)
-        const modifierParams = new URLSearchParams();
-        modifierParams.set('quality', '85');
-        if (rotationVal && rotationVal.toLowerCase() !== 'none') modifierParams.set('rotate', rotationVal);
-        if (flipVal) modifierParams.set('flip', flipVal.toLowerCase());
-        if (cropVal) modifierParams.set('crop', cropVal.toLowerCase());
+  const rotation =
+    inputs[2]?.textContent?.trim() || '';
 
-        block.innerHTML = '';
+  const flip =
+    inputs[3]?.textContent?.trim() || '';
 
-        // Images don't expose their Smart Crop names via the metadata endpoint
-        // (unlike video), so the author supplies "minWidth:cropName" pairs
-        // directly from the asset's Image Processing Profile, e.g.
-        // "0:small,700:medium,1300:large".
-        const breakpoints = (enableSmartCrop === 'true' && breakpointsRaw)
-          ? breakpointsRaw.split(',').map((entry) => {
-            const [widthStr, cropName] = entry.split(':').map((part) => part.trim());
-            return { minWidth: parseInt(widthStr, 10) || 0, cropName };
-          }).filter((bp) => bp.cropName).sort((a, b) => b.minWidth - a.minWidth)
-          : [];
+  const crop =
+    inputs[4]?.textContent?.trim() || '';
 
-        if (breakpoints.length) {
-          const pic = document.createElement('picture');
+  const altText =
+    inputs[5]?.textContent?.trim() || 'Dynamic Media Image';
 
-          breakpoints.forEach(({ minWidth, cropName }) => {
-            const cropParams = new URLSearchParams(modifierParams);
-            cropParams.set('smartcrop', cropName);
-            const source = document.createElement('source');
-            source.srcset = `${baseUrl}?${cropParams.toString()}`;
-            if (minWidth > 0) source.media = `(min-width: ${minWidth}px)`;
-            pic.appendChild(source);
-          });
+  const enableSmartCrop =
+    inputs[6]?.textContent?.trim() === 'true';
 
-          const fallbackParams = new URLSearchParams(modifierParams);
-          fallbackParams.set('smartcrop', breakpoints[breakpoints.length - 1].cropName);
+  const smartCropBreakpoints =
+    inputs[7]?.textContent?.trim() || '';
 
-          const img = document.createElement('img');
-          img.setAttribute('src', `${baseUrl}?${fallbackParams.toString()}`);
-          img.setAttribute('alt', altFromAuthor || 'dynamic media image');
-          img.setAttribute('loading', 'lazy');
-          pic.appendChild(img);
+  // --------------------------------------------------
+  // Resolve image URL
+  // --------------------------------------------------
 
-          block.appendChild(pic);
-        } else {
-          const singleImageParams = new URLSearchParams(modifierParams);
-          singleImageParams.set('width', '1400');
+  function getImageUrl(row) {
+    if (!row) return null;
 
-          const img = document.createElement('img');
-          img.setAttribute('src', `${baseUrl}?${singleImageParams.toString()}`);
-          img.setAttribute('alt', altFromAuthor || 'dynamic media image');
-          img.setAttribute('loading', 'lazy');
+    // Prefer authored asset link
+    const assetLink = row.querySelector('a[href]');
 
-          block.appendChild(img);
-        }
-      }
-      
-  } else{
-    block.innerHTML = '';
+    if (assetLink?.href) {
+      return assetLink.href;
+    }
+
+    // Fallback to picture source
+    const source = row.querySelector('picture source[srcset]');
+
+    if (source?.srcset) {
+      return source.srcset
+        .split(',')[0]
+        .trim()
+        .split(/\s+/)[0];
+    }
+
+    // Fallback to image
+    const image = row.querySelector('img[src]');
+
+    if (image?.src) {
+      return image.src;
+    }
+
+    // Fallback to raw URL text
+    const text = row.textContent?.trim();
+
+    if (text?.startsWith('https://')) {
+      return text;
+    }
+
+    return null;
   }
+
+  const imageUrl = getImageUrl(imageRow);
+
+  if (!imageUrl) {
+    console.error(
+      'Dynamic Media Image: Image URL not found.'
+    );
+    return;
+  }
+
+  // --------------------------------------------------
+  // Dynamic Media (Scene7)
+  // --------------------------------------------------
+
+  if (deliveryType === 'dm') {
+    const dmServerUrl = await getDynamicMediaServerURL();
+
+    const imageName = new URL(
+      imageUrl,
+      window.location.origin
+    )
+      .pathname
+      .split('/')
+      .pop()
+      .split('.')[0];
+
+    const dmUrl =
+      dmServerUrl ||
+      'https://smartimaging.scene7.com/is/image/DynamicMediaNA/';
+
+    const scene7Url =
+      dmUrl.replace(/\/$/, '') + '/' + imageName;
+
+    const img = document.createElement('img');
+
+    img.src = scene7Url;
+    img.alt = altText;
+    img.loading = 'lazy';
+
+    block.replaceChildren(img);
+
+    // Use Scene7 responsive rendering when available
+    if (typeof window.s7responsiveImage === 'function') {
+      img.setAttribute('data-src', scene7Url);
+      img.src =
+        'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+
+      img.setAttribute('data-mode', 'smartcrop');
+
+      window.s7responsiveImage(img);
+    }
+
+    return;
+  }
+
+  // --------------------------------------------------
+  // Dynamic Media with OpenAPI
+  // --------------------------------------------------
+
+  if (deliveryType === 'dm-openapi') {
+    let url;
+
+    try {
+      url = new URL(imageUrl, window.location.origin);
+    } catch (error) {
+      console.error(
+        'Dynamic Media Image: Invalid OpenAPI URL.',
+        error
+      );
+      return;
+    }
+
+    // Preserve existing URL parameters.
+    // Only apply transformations explicitly selected by the author.
+
+    if (
+      rotation &&
+      rotation.toLowerCase() !== 'none'
+    ) {
+      url.searchParams.set('rotate', rotation);
+    }
+
+    if (flip) {
+      url.searchParams.set(
+        'flip',
+        flip.toLowerCase()
+      );
+    }
+
+    if (crop) {
+      url.searchParams.set(
+        'crop',
+        crop
+      );
+    }
+
+    // --------------------------------------------------
+    // Smart Crop
+    // --------------------------------------------------
+
+    const breakpoints = enableSmartCrop &&
+      smartCropBreakpoints
+      ? smartCropBreakpoints
+          .split(',')
+          .map((entry) => {
+            const [width, cropName] =
+              entry.split(':').map((v) => v.trim());
+
+            return {
+              minWidth: Number.parseInt(width, 10) || 0,
+              cropName,
+            };
+          })
+          .filter((bp) => bp.cropName)
+          .sort((a, b) => b.minWidth - a.minWidth)
+      : [];
+
+    if (breakpoints.length > 0) {
+      const picture = document.createElement('picture');
+
+      breakpoints.forEach(({ minWidth, cropName }) => {
+        const sourceUrl = new URL(url.href);
+
+        sourceUrl.searchParams.set(
+          'smartcrop',
+          cropName
+        );
+
+        const source = document.createElement('source');
+
+        source.srcset = sourceUrl.href;
+
+        if (minWidth > 0) {
+          source.media = `(min-width: ${minWidth}px)`;
+        }
+
+        picture.appendChild(source);
+      });
+
+      const fallbackUrl = new URL(url.href);
+
+      fallbackUrl.searchParams.set(
+        'smartcrop',
+        breakpoints[breakpoints.length - 1].cropName
+      );
+
+      const img = document.createElement('img');
+
+      img.src = fallbackUrl.href;
+      img.alt = altText;
+      img.loading = 'lazy';
+      img.decoding = 'async';
+
+      picture.appendChild(img);
+
+      block.replaceChildren(picture);
+
+    } else {
+      // Use the original OpenAPI delivery URL.
+      const img = document.createElement('img');
+
+      img.src = url.href;
+      img.alt = altText;
+      img.loading = 'lazy';
+      img.decoding = 'async';
+
+      block.replaceChildren(img);
+    }
+
+    return;
+  }
+
+  // --------------------------------------------------
+  // Unsupported delivery type
+  // --------------------------------------------------
+
+  console.warn(
+    `Dynamic Media Image: Unsupported delivery type "${deliveryType}".`
+  );
 }
